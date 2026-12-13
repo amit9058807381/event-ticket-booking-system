@@ -1,18 +1,19 @@
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, HTTPException, status, Form
 from pydantic import BaseModel, Field
 import bcrypt
 from jose import jwt
 from datetime import datetime, timedelta, timezone
 
-from app.database import get_database
+from app.database import get_database, settings
+
 
 router = APIRouter(
     prefix="/auth",
     tags=["Authentication"]
 )
 
-SECRET_KEY = "event-ticket-booking-secret-key-change-later"
+SECRET_KEY = settings.JWT_SECRET_KEY
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 30
 
@@ -30,11 +31,13 @@ class LoginRequest(BaseModel):
 
 @router.post("/register", status_code=status.HTTP_201_CREATED)
 def register_user(user: RegisterRequest):
-
     db = get_database()
+
     email = user.email.strip().lower()
 
-    existing_user = db.users.find_one({"email": email})
+    existing_user = db.users.find_one({
+        "email": email
+    })
 
     if existing_user:
         raise HTTPException(
@@ -64,13 +67,14 @@ def register_user(user: RegisterRequest):
     }
 
 
-@router.post("/login")
-def login_user(user: LoginRequest):
-
+def authenticate_user(email: str, password: str):
     db = get_database()
-    email = user.email.strip().lower()
 
-    existing_user = db.users.find_one({"email": email})
+    email = email.strip().lower()
+
+    existing_user = db.users.find_one({
+        "email": email
+    })
 
     if not existing_user:
         raise HTTPException(
@@ -79,7 +83,7 @@ def login_user(user: LoginRequest):
         )
 
     password_valid = bcrypt.checkpw(
-        user.password.encode("utf-8"),
+        password.encode("utf-8"),
         existing_user["password"].encode("utf-8")
     )
 
@@ -108,3 +112,22 @@ def login_user(user: LoginRequest):
         "access_token": token,
         "token_type": "bearer"
     }
+
+
+@router.post("/login")
+def login_user(user: LoginRequest):
+    return authenticate_user(
+        user.email,
+        user.password
+    )
+
+
+@router.post("/token")
+def login_swagger(
+    username: str = Form(...),
+    password: str = Form(...)
+):
+    return authenticate_user(
+        username,
+        password
+    )

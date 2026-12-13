@@ -3,6 +3,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from datetime import datetime
 from bson import ObjectId
+import re
 
 from app.database import get_database
 from app.utils.security import get_current_admin
@@ -35,6 +36,17 @@ class EventUpdate(BaseModel):
     seats_available: int | None = Field(default=None, ge=0)
 
 
+class AddSeatsRequest(BaseModel):
+    seats: int = Field(gt=0)
+
+
+# ---------------- HELPER FUNCTION ----------------
+
+def serialize_event(event):
+    event["_id"] = str(event["_id"])
+    return event
+
+
 # ---------------- CREATE EVENT ----------------
 
 @router.post("/", status_code=status.HTTP_201_CREATED)
@@ -58,6 +70,8 @@ def create_event(
 
     result = db.events.insert_one(event_data)
 
+    event_data["_id"] = str(result.inserted_id)
+
     return {
         "message": "Event created successfully",
         "event_id": str(result.inserted_id),
@@ -73,10 +87,10 @@ def get_events():
 
     events = list(db.events.find())
 
-    for event in events:
-        event["_id"] = str(event["_id"])
-
-    return events
+    return [
+        serialize_event(event)
+        for event in events
+    ]
 
 
 # ---------------- SEARCH EVENTS ----------------
@@ -85,24 +99,26 @@ def get_events():
 def search_events(keyword: str):
     db = get_database()
 
+    safe_keyword = re.escape(keyword)
+
     events = list(
         db.events.find({
             "$or": [
                 {
                     "name": {
-                        "$regex": keyword,
+                        "$regex": safe_keyword,
                         "$options": "i"
                     }
                 },
                 {
                     "venue": {
-                        "$regex": keyword,
+                        "$regex": safe_keyword,
                         "$options": "i"
                     }
                 },
                 {
                     "category": {
-                        "$regex": keyword,
+                        "$regex": safe_keyword,
                         "$options": "i"
                     }
                 }
@@ -110,10 +126,10 @@ def search_events(keyword: str):
         })
     )
 
-    for event in events:
-        event["_id"] = str(event["_id"])
-
-    return events
+    return [
+        serialize_event(event)
+        for event in events
+    ]
 
 
 # ---------------- ADMIN ACCESS ----------------
@@ -124,6 +140,48 @@ def admin_event_access(
 ):
     return {
         "message": "Admin access granted"
+    }
+
+
+# ---------------- ADD SEATS ----------------
+
+@router.post("/{event_id}/add-seats")
+def add_event_seats(
+    event_id: str,
+    request: AddSeatsRequest,
+    current_admin=Depends(get_current_admin)
+):
+    if not ObjectId.is_valid(event_id):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid event ID"
+        )
+
+    db = get_database()
+
+    result = db.events.update_one(
+        {"_id": ObjectId(event_id)},
+        {
+            "$inc": {
+                "seats_available": request.seats
+            }
+        }
+    )
+
+    if result.matched_count == 0:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Event not found"
+        )
+
+    updated_event = db.events.find_one({
+        "_id": ObjectId(event_id)
+    })
+
+    return {
+        "message": "Seats added successfully",
+        "added_seats": request.seats,
+        "event": serialize_event(updated_event)
     }
 
 
@@ -166,9 +224,7 @@ def update_event(
         "_id": ObjectId(event_id)
     })
 
-    updated_event["_id"] = str(updated_event["_id"])
-
-    return updated_event
+    return serialize_event(updated_event)
 
 
 # ---------------- DELETE EVENT ----------------
@@ -224,6 +280,4 @@ def get_event_by_id(event_id: str):
             detail="Event not found"
         )
 
-    event["_id"] = str(event["_id"])
-
-    return event
+    return serialize_event(event)
